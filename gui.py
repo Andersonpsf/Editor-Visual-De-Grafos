@@ -1,10 +1,10 @@
 import math
 import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog
 import algorithms
-from tkinter import messagebox, simpledialog
 from models import Edge, Vertex
 from utils import calculate_distance, point_to_segment_distance
-from tkinter import filedialog
+
 
 class GraphEditor:
 
@@ -21,6 +21,7 @@ class GraphEditor:
     # Estado da Aplicação
     self.mode = tk.StringVar(value="add_vertex")
     self.selected_vertex_for_edge = None
+    self.dragged_vertex = None
 
     # Elementos destacados pelo último algoritmo executado
     self.highlight_vertices = set()
@@ -99,6 +100,8 @@ class GraphEditor:
 
     # Eventos do Mouse
     self.canvas.bind("<Button-1>", self.on_canvas_click)
+    self.canvas.bind("<B1-Motion>", self.on_canvas_drag)
+    self.canvas.bind("<ButtonRelease-1>", self.on_canvas_release)
     self.canvas.bind("<Double-Button-1>", self.on_canvas_double_click)
 
     # 3. Barra de Status Inferior
@@ -119,10 +122,16 @@ class GraphEditor:
     """Cria o menu "Algoritmos" no topo da janela."""
     menubar = tk.Menu(self.root)
     menu = tk.Menu(menubar, tearoff=0)
-    menu.add_command(label="Busca em Profundidade (Pilha)", command=self.run_dfs)
+    menu.add_command(
+        label="Busca em Profundidade (Pilha)", command=self.run_dfs
+    )
     menu.add_command(label="Busca em Largura (Fila)", command=self.run_bfs)
-    menu.add_command(label="Menor Caminho (Dijkstra)", command=self.run_dijkstra)
-    menu.add_command(label="Árvore Geradora Mínima (Kruskal)", command=self.run_kruskal)
+    menu.add_command(
+        label="Menor Caminho (Dijkstra)", command=self.run_dijkstra
+    )
+    menu.add_command(
+        label="Árvore Geradora Mínima (Kruskal)", command=self.run_kruskal
+    )
     menu.add_separator()
     menu.add_command(label="Limpar Destaque", command=self.clear_highlight)
     menubar.add_cascade(label="Algoritmos", menu=menu)
@@ -131,6 +140,7 @@ class GraphEditor:
   def _on_mode_change(self):
     """Atualiza o texto da barra de status e limpa seleções pendentes ao trocar de modo."""
     self.selected_vertex_for_edge = None
+    self.dragged_vertex = None
     self.clear_highlight()
 
     m = self.mode.get()
@@ -151,6 +161,12 @@ class GraphEditor:
           "Modo Remover: Clique sobre um vértice ou aresta para excluí-lo."
       )
 
+  def label_exists(self, label, ignore_vertex=None):
+    """Verifica se já existe outro vértice com o mesmo rótulo."""
+    return any(
+        v.label == label and v is not ignore_vertex for v in self.vertices
+    )
+
   def get_vertex_at(self, x, y):
     """Verifica se o clique (x, y) ocorreu dentro de algum vértice existente."""
     for v in reversed(self.vertices):
@@ -167,13 +183,25 @@ class GraphEditor:
         if calculate_distance(x, y, v.x, v.y - v.radius - 15) <= 15:
           return edge
       else:
+        # Considera o mesmo deslocamento visual usado no desenho de arestas antiparalelas
+        has_reverse = any(
+            e.source == edge.target and e.target == edge.source
+            for e in self.edges
+        )
+        offset = 7 if has_reverse else 0
+        angle = math.atan2(
+            edge.target.y - edge.source.y, edge.target.x - edge.source.x
+        )
+        perp_x = -math.sin(angle) * offset
+        perp_y = math.cos(angle) * offset
+
         dist = point_to_segment_distance(
             x,
             y,
-            edge.source.x,
-            edge.source.y,
-            edge.target.x,
-            edge.target.y,
+            edge.source.x + perp_x,
+            edge.source.y + perp_y,
+            edge.target.x + perp_x,
+            edge.target.y + perp_y,
         )
         if dist <= 8:  # Tolerância de 8 pixels ao redor da linha
           return edge
@@ -185,10 +213,17 @@ class GraphEditor:
     current_mode = self.mode.get()
     self.clear_highlight()
 
+    # --- MODO: MOVER ---
+    if current_mode == "select":
+      self.dragged_vertex = self.get_vertex_at(x, y)
+
     # --- MODO: ADICIONAR VÉRTICE ---
-    if current_mode == "add_vertex":
+    elif current_mode == "add_vertex":
       if not self.get_vertex_at(x, y):
+        while self.label_exists(f"V{self.vertex_counter}"):
+          self.vertex_counter += 1
         default_name = f"V{self.vertex_counter}"
+
         name = simpledialog.askstring(
             "Novo Vértice",
             "Nome do Vértice:",
@@ -197,7 +232,16 @@ class GraphEditor:
         )
 
         if name is not None and name.strip() != "":
-          new_vertex = Vertex(self.vertex_counter, name.strip(), x, y)
+          clean_name = name.strip()
+          if self.label_exists(clean_name):
+            messagebox.showwarning(
+                "Nome Duplicado",
+                f"Já existe um vértice chamado '{clean_name}'. Escolha outro nome.",
+                parent=self.root,
+            )
+            return
+
+          new_vertex = Vertex(self.vertex_counter, clean_name, x, y)
           self.vertices.append(new_vertex)
           self.vertex_counter += 1
           self.redraw_canvas()
@@ -259,6 +303,17 @@ class GraphEditor:
         self.remove_edge(clicked_edge)
         return
 
+  def on_canvas_drag(self, event):
+    """Move o vértice arrastado acompanhando o cursor."""
+    if self.mode.get() == "select" and self.dragged_vertex is not None:
+      self.dragged_vertex.x = event.x
+      self.dragged_vertex.y = event.y
+      self.redraw_canvas()
+
+  def on_canvas_release(self, event):
+    """Finaliza o arrasto ao soltar o botão do mouse."""
+    self.dragged_vertex = None
+
   def on_canvas_double_click(self, event):
     """Trata o duplo clique no canvas para alterar rótulos ou pesos."""
     x, y = event.x, event.y
@@ -274,7 +329,16 @@ class GraphEditor:
           parent=self.root,
       )
       if new_name is not None and new_name.strip() != "":
-        clicked_vertex.label = new_name.strip()
+        clean_name = new_name.strip()
+        if self.label_exists(clean_name, ignore_vertex=clicked_vertex):
+          messagebox.showwarning(
+              "Nome Duplicado",
+              f"Já existe um vértice chamado '{clean_name}'. Escolha outro nome.",
+              parent=self.root,
+          )
+          return
+
+        clicked_vertex.label = clean_name
         self.redraw_canvas()
       return
 
@@ -305,6 +369,8 @@ class GraphEditor:
     ]
     if self.selected_vertex_for_edge == vertex:
       self.selected_vertex_for_edge = None
+    if self.dragged_vertex == vertex:
+      self.dragged_vertex = None
     self.redraw_canvas()
 
   def remove_edge(self, edge):
@@ -321,8 +387,11 @@ class GraphEditor:
     ):
       self.vertices.clear()
       self.edges.clear()
+      self.highlight_vertices.clear()
+      self.highlight_edges.clear()
       self.vertex_counter = 1
       self.selected_vertex_for_edge = None
+      self.dragged_vertex = None
       self.redraw_canvas()
 
   def redraw_canvas(self):
@@ -384,11 +453,20 @@ class GraphEditor:
       )
       return
 
+    # Desloca lateralmente caso exista aresta no sentido inverso (evita sobreposição)
+    has_reverse = any(
+        e.source == tgt and e.target == src for e in self.edges
+    )
+    offset = 7 if has_reverse else 0
+
     angle = math.atan2(tgt.y - src.y, tgt.x - src.x)
-    x1 = src.x + src.radius * math.cos(angle)
-    y1 = src.y + src.radius * math.sin(angle)
-    x2 = tgt.x - tgt.radius * math.cos(angle)
-    y2 = tgt.y - tgt.radius * math.sin(angle)
+    perp_unit_x = -math.sin(angle)
+    perp_unit_y = math.cos(angle)
+
+    x1 = src.x + src.radius * math.cos(angle) + perp_unit_x * offset
+    y1 = src.y + src.radius * math.sin(angle) + perp_unit_y * offset
+    x2 = tgt.x - tgt.radius * math.cos(angle) + perp_unit_x * offset
+    y2 = tgt.y - tgt.radius * math.sin(angle) + perp_unit_y * offset
 
     arrow_opt = tk.LAST if edge.directed else None
 
@@ -405,8 +483,8 @@ class GraphEditor:
 
     mid_x = (x1 + x2) / 2
     mid_y = (y1 + y2) / 2
-    perp_x = -math.sin(angle) * 12
-    perp_y = math.cos(angle) * 12
+    perp_x = perp_unit_x * 12
+    perp_y = perp_unit_y * 12
 
     self.canvas.create_text(
         mid_x + perp_x,
@@ -424,12 +502,7 @@ class GraphEditor:
     for edge in self.edges:
       i = self.vertices.index(edge.source)
       j = self.vertices.index(edge.target)
-
-      try:
-        val = float(edge.weight)
-        weight_val = int(val) if val.is_integer() else val
-      except ValueError:
-        weight_val = 1  # Rótulos que não são números valem 1
+      weight_val = algorithms.edge_weight(edge)
 
       matrix[i][j] += weight_val
 
@@ -447,14 +520,15 @@ class GraphEditor:
     path = filedialog.asksaveasfilename(
         title="Exportar grafo",
         defaultextension=".txt",
-        filetypes=(("Arquivos de texto", "*.txt"), ("Todos os arquivos", "*.*")),
+        filetypes=(
+            ("Arquivos de texto", "*.txt"),
+            ("Todos os arquivos", "*.*"),
+        ),
     )
     if not path:
-      return  # Usuário cancelou
+      return
 
-    # 1ª linha: nomes dos vértices (";" é o separador, então é trocado por ",")
     lines = [";".join(v.label.replace(";", ",") for v in self.vertices)]
-    # Demais linhas: uma linha da matriz por vértice
     for row in self.build_adjacency_matrix():
       lines.append(";".join(str(val) for val in row))
 
@@ -462,7 +536,9 @@ class GraphEditor:
       with open(path, "w", encoding="utf-8") as file:
         file.write("\n".join(lines) + "\n")
     except OSError as error:
-      messagebox.showerror("Exportar Grafo", f"Não foi possível salvar:\n{error}")
+      messagebox.showerror(
+          "Exportar Grafo", f"Não foi possível salvar:\n{error}"
+      )
       return
 
     self.status_var.set(f"Grafo exportado para: {path}")
@@ -473,24 +549,27 @@ class GraphEditor:
     if not lines:
       raise ValueError("O arquivo está vazio.")
 
-    # Usa ";" se existir no arquivo; senão, separa por espaços
     separator = ";" if ";" in text else None
     rows = [[item.strip() for item in line.split(separator)] for line in lines]
 
-    # Uma linha a mais que o número de colunas significa que há cabeçalho
     if len(rows) == len(rows[-1]) + 1:
       labels = rows.pop(0)
       if len(rows) == 1:
-        labels = [lines[0]]  # Um único vértice, cujo nome pode ter espaços
+        labels = [lines[0]]
     else:
       labels = [f"V{i + 1}" for i in range(len(rows))]
 
     n = len(rows)
     if n == 0 or len(labels) != n or any(len(row) != n for row in rows):
-      raise ValueError("A matriz precisa ser quadrada (N linhas por N colunas).")
+      raise ValueError(
+          "A matriz precisa ser quadrada (N linhas por N colunas)."
+      )
 
     if any(label == "" for label in labels):
       raise ValueError("Há um vértice sem nome na primeira linha.")
+
+    if len(set(labels)) != len(labels):
+      raise ValueError("Há nomes de vértices duplicados no cabeçalho.")
 
     matrix = []
     for row in rows:
@@ -511,9 +590,11 @@ class GraphEditor:
     """Substitui o grafo atual pelo grafo descrito na matriz."""
     self.vertices.clear()
     self.edges.clear()
+    self.highlight_vertices.clear()
+    self.highlight_edges.clear()
     self.selected_vertex_for_edge = None
+    self.dragged_vertex = None
 
-    # Distribui os vértices em um círculo, pois o arquivo não guarda posições
     self.canvas.update_idletasks()
     width = max(self.canvas.winfo_width(), 400)
     height = max(self.canvas.winfo_height(), 400)
@@ -522,25 +603,22 @@ class GraphEditor:
     radius = 0 if n == 1 else min(width, height) / 2 - 60
 
     for i, label in enumerate(labels):
-      angle = 2 * math.pi * i / n - math.pi / 2  # Começa no topo
+      angle = 2 * math.pi * i / n - math.pi / 2
       x = cx + radius * math.cos(angle)
       y = cy + radius * math.sin(angle)
       self.vertices.append(Vertex(i + 1, label, x, y))
 
     self.vertex_counter = n + 1
 
-    # Processo inverso: cada valor diferente de zero vira uma aresta
     for i in range(n):
-      for j in range(i, n):  # Olha cada par (i, j) uma única vez
+      for j in range(i, n):
         ida, volta = matrix[i][j], matrix[j][i]
         a, b = self.vertices[i], self.vertices[j]
 
         if ida == volta:
-          # Simétrico: aresta NÃO direcionada (ou laço, se i == j)
           if ida != 0:
             self.edges.append(Edge(a, b, weight=ida, directed=False))
         else:
-          # Assimétrico: aresta(s) direcionada(s)
           if ida != 0:
             self.edges.append(Edge(a, b, weight=ida, directed=True))
           if volta != 0:
@@ -552,17 +630,21 @@ class GraphEditor:
     """Escolhe um .txt com uma matriz de adjacência e desenha o grafo."""
     path = filedialog.askopenfilename(
         title="Importar grafo",
-        filetypes=(("Arquivos de texto", "*.txt"), ("Todos os arquivos", "*.*")),
+        filetypes=(
+            ("Arquivos de texto", "*.txt"),
+            ("Todos os arquivos", "*.*"),
+        ),
     )
     if not path:
-      return  # Usuário cancelou
+      return
 
     try:
-      # utf-8-sig ignora o BOM que alguns editores do Windows colocam
       with open(path, "r", encoding="utf-8-sig") as file:
         labels, matrix = self.parse_matrix(file.read())
     except (OSError, ValueError) as error:
-      messagebox.showerror("Importar Grafo", f"Não foi possível importar:\n{error}")
+      messagebox.showerror(
+          "Importar Grafo", f"Não foi possível importar:\n{error}"
+      )
       return
 
     if self.vertices and not messagebox.askyesno(
@@ -581,7 +663,6 @@ class GraphEditor:
 
     matrix = self.build_adjacency_matrix()
 
-    # Formatação dos cabeçalhos e colunas
     labels = [v.label for v in self.vertices]
     header = "    " + "  ".join(f"{lbl:>6}" for lbl in labels)
     lines = [header, "-" * len(header)]
@@ -594,27 +675,23 @@ class GraphEditor:
 
   def show_text(self, title, content):
     """Exibe um texto, apenas para leitura, em uma nova janela."""
-    # Criar janela pop-up
     win = tk.Toplevel(self.root)
     win.title(title)
     win.geometry("500x350")
 
-    # Componente Text com cores de fundo (bg) e texto (fg) explicitamente definidas
     text_widget = tk.Text(
         win,
         font=("Courier", 10, "bold"),
-        bg="#ffffff",  # Fundo branco forçado
-        fg="#000000",  # Texto preto forçado
+        bg="#ffffff",
+        fg="#000000",
         padx=10,
         pady=10,
     )
     text_widget.insert(tk.END, content)
 
-    # Torna o texto apenas para leitura
     text_widget.config(state=tk.DISABLED)
     text_widget.pack(fill=tk.BOTH, expand=True)
 
-    # Garante que a janela sobressaia na tela
     win.lift()
     win.focus_force()
 
@@ -624,7 +701,7 @@ class GraphEditor:
     """Pede o nome de um vértice. Retorna o vértice ou None."""
     name = simpledialog.askstring(title, prompt, parent=self.root)
     if name is None:
-      return None  # Usuário cancelou
+      return None
     for v in self.vertices:
       if v.label == name.strip():
         return v
