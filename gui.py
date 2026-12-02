@@ -174,36 +174,97 @@ class GraphEditor:
         return v
     return None
 
+  def _get_edge_geometry(self, edge):
+    """Calcula os pontos de desenho (x1, y1, cx, cy, x2, y2, lx, ly) de uma aresta.
+
+    Para arestas múltiplas entre os mesmos vértices (mesmo sentido ou sentidos opostos),
+    gera um ponto de controle (cx, cy) deslocado perpendicularmente para formar um arco curvo.
+    """
+    src, tgt = edge.source, edge.target
+
+    # Todas as arestas que conectam o mesmo par de vértices (em qualquer direção)
+    pair_edges = [
+        e
+        for e in self.edges
+        if {e.source, e.target} == {src, tgt}
+    ]
+    total = len(pair_edges)
+    idx = pair_edges.index(edge)
+
+    # Caso especial: laço (self-loop)
+    if src == tgt:
+      extra = idx * 12
+      return (src.x, src.y, None, None, src.x, src.y, extra, extra)
+
+    # Deslocamento simétrico ao redor da linha central:
+    # 1 aresta -> [0]
+    # 2 arestas -> [-28, +28]
+    # 3 arestas -> [-36, 0, +36]
+    spacing = 36 if total > 2 else 28
+    offset = (idx - (total - 1) / 2) * spacing
+
+    # Usa uma direção de referência fixa (menor índice -> maior índice) para que
+    # o vetor perpendicular aponte sempre para lados diferentes em cada aresta
+    if self.vertices.index(src) < self.vertices.index(tgt):
+      ref_a, ref_b = src, tgt
+    else:
+      ref_a, ref_b = tgt, src
+
+    ref_angle = math.atan2(ref_b.y - ref_a.y, ref_b.x - ref_a.x)
+    perp_x = -math.sin(ref_angle)
+    perp_y = math.cos(ref_angle)
+
+    mid_x = (src.x + tgt.x) / 2
+    mid_y = (src.y + tgt.y) / 2
+
+    # Ponto de controle da curva (coincide com o ponto médio quando offset == 0)
+    ctrl_x = mid_x + perp_x * offset
+    ctrl_y = mid_y + perp_y * offset
+
+    # Ângulo de saída em src e ângulo de chegada em tgt apontando para o ponto de controle
+    start_angle = math.atan2(ctrl_y - src.y, ctrl_x - src.x)
+    end_angle = math.atan2(tgt.y - ctrl_y, tgt.x - ctrl_x)
+
+    x1 = src.x + src.radius * math.cos(start_angle)
+    y1 = src.y + src.radius * math.sin(start_angle)
+    x2 = tgt.x - tgt.radius * math.cos(end_angle)
+    y2 = tgt.y - tgt.radius * math.sin(end_angle)
+
+    # Posição do rótulo do peso (na crista da curva)
+    if offset == 0:
+      label_x = mid_x + perp_x * 13
+      label_y = mid_y + perp_y * 13
+    else:
+      sign = 1 if offset > 0 else -1
+      # No spline quadrático do Tkinter, o ponto médio da curva fica a ~0.5 * offset
+      curve_mid_x = mid_x + perp_x * (offset * 0.55)
+      curve_mid_y = mid_y + perp_y * (offset * 0.55)
+      label_x = curve_mid_x + perp_x * (12 * sign)
+      label_y = curve_mid_y + perp_y * (12 * sign)
+
+    return x1, y1, ctrl_x, ctrl_y, x2, y2, label_x, label_y
+
   def get_edge_at(self, x, y):
     """Verifica se o clique (x, y) ocorreu próximo a alguma aresta existente."""
     for edge in reversed(self.edges):
       if edge.source == edge.target:
-        # Verifica laço (self-loop)
         v = edge.source
-        if calculate_distance(x, y, v.x, v.y - v.radius - 15) <= 15:
+        _, _, _, _, _, _, extra, _ = self._get_edge_geometry(edge)
+        loop_center_y = v.y - v.radius - 15 - extra / 2
+        if calculate_distance(x, y, v.x, loop_center_y) <= 15 + extra / 2:
           return edge
       else:
-        # Considera o mesmo deslocamento visual usado no desenho de arestas antiparalelas
-        has_reverse = any(
-            e.source == edge.target and e.target == edge.source
-            for e in self.edges
+        x1, y1, ctrl_x, ctrl_y, x2, y2, label_x, label_y = (
+            self._get_edge_geometry(edge)
         )
-        offset = 7 if has_reverse else 0
-        angle = math.atan2(
-            edge.target.y - edge.source.y, edge.target.x - edge.source.x
-        )
-        perp_x = -math.sin(angle) * offset
-        perp_y = math.cos(angle) * offset
+        # Verifica também clique próximo ao texto do peso
+        if calculate_distance(x, y, label_x, label_y) <= 10:
+          return edge
 
-        dist = point_to_segment_distance(
-            x,
-            y,
-            edge.source.x + perp_x,
-            edge.source.y + perp_y,
-            edge.target.x + perp_x,
-            edge.target.y + perp_y,
-        )
-        if dist <= 8:  # Tolerância de 8 pixels ao redor da linha
+        # Verifica proximidade aos dois segmentos que aproximam o arco
+        d1 = point_to_segment_distance(x, y, x1, y1, ctrl_x, ctrl_y)
+        d2 = point_to_segment_distance(x, y, ctrl_x, ctrl_y, x2, y2)
+        if min(d1, d2) <= 8:
           return edge
     return None
 
@@ -436,59 +497,47 @@ class GraphEditor:
 
     if src == tgt:
       r = src.radius
+      _, _, _, _, _, _, extra, _ = self._get_edge_geometry(edge)
       self.canvas.create_oval(
-          src.x - r,
-          src.y - 2 * r - 10,
-          src.x + r,
+          src.x - r - extra / 2,
+          src.y - 2 * r - 10 - extra,
+          src.x + r + extra / 2,
           src.y,
           outline=line_color,
           width=line_width,
       )
       self.canvas.create_text(
           src.x,
-          src.y - 2 * r - 18,
+          src.y - 2 * r - 18 - extra,
           text=edge.weight,
           font=("Arial", 9, "bold"),
           fill="#c62828",
       )
       return
 
-    # Desloca lateralmente caso exista aresta no sentido inverso (evita sobreposição)
-    has_reverse = any(
-        e.source == tgt and e.target == src for e in self.edges
+    x1, y1, ctrl_x, ctrl_y, x2, y2, label_x, label_y = (
+        self._get_edge_geometry(edge)
     )
-    offset = 7 if has_reverse else 0
-
-    angle = math.atan2(tgt.y - src.y, tgt.x - src.x)
-    perp_unit_x = -math.sin(angle)
-    perp_unit_y = math.cos(angle)
-
-    x1 = src.x + src.radius * math.cos(angle) + perp_unit_x * offset
-    y1 = src.y + src.radius * math.sin(angle) + perp_unit_y * offset
-    x2 = tgt.x - tgt.radius * math.cos(angle) + perp_unit_x * offset
-    y2 = tgt.y - tgt.radius * math.sin(angle) + perp_unit_y * offset
-
     arrow_opt = tk.LAST if edge.directed else None
 
     self.canvas.create_line(
         x1,
         y1,
+        ctrl_x,
+        ctrl_y,
         x2,
         y2,
+        smooth=True,
+        splinesteps=24,
         fill=line_color,
         width=line_width,
         arrow=arrow_opt,
         arrowshape=(10, 12, 5),
     )
 
-    mid_x = (x1 + x2) / 2
-    mid_y = (y1 + y2) / 2
-    perp_x = perp_unit_x * 12
-    perp_y = perp_unit_y * 12
-
     self.canvas.create_text(
-        mid_x + perp_x,
-        mid_y + perp_y,
+        label_x,
+        label_y,
         text=edge.weight,
         font=("Arial", 9, "bold"),
         fill="#c62828",
